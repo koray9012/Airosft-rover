@@ -10,7 +10,6 @@ An automated and Wi-Fi-controlled robotic airsoft platform built on an ESP32. It
 ## Key Features
 
 * **Dual-Mode Operation (Autonomous & Manual):**
-  * *Erratic Combat Sequence:* Runs a randomized state machine executing sweeping arc turns, pauses, tactical reversals, and synchronized weapon firing.
   * *Manual Web Control:* Hosts its own Wi-Fi Access Point with an interactive touch dashboard to drive the rover directly from your smartphone.
 * **Onboard MOSFET Weapon Trigger:**
   * Controlled via an onboard high-power MOSFET connected to an auxiliary output, letting you fire the gel blaster/airsoft gun remotely through the web interface or mid-sequence.
@@ -31,10 +30,6 @@ An automated and Wi-Fi-controlled robotic airsoft platform built on an ESP32. It
 1. On your phone, open Wi-Fi settings and connect to **`Rover-AP`** (Password: `password123`).
 2. Open your phone's browser and go to `192.168.4.1` to load the control dashboard.
 3. Use the directional buttons to move, stop, or press the **FIRE GUN** button to trigger the onboard weapon.
-
-### 3. Running the Autonomous Sequence
-1. Tap the forward arrow or start trigger on the web control panel to initiate the randomized erratic combat routine.
-2. Hit **STOP** at any time to immediately cut power to the motors and disengage the weapon.
 
 ---
 
