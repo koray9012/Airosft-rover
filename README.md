@@ -5,8 +5,6 @@
 
 An automated and Wi-Fi-controlled robotic airsoft platform built on an ESP32. It features an onboard erratic combat state machine, low-latency mobile web control, and a remote-triggered firing mechanism via an onboard MOSFET.
 
----
-
 ## Key Features
 
 * **High Range Operation Mode**
@@ -18,7 +16,9 @@ An automated and Wi-Fi-controlled robotic airsoft platform built on an ESP32. It
 * **Wireless Web Interface:**
   * Low-latency HTTP server accessible instantly by connecting to the rover's local AP and navigating to its IP address.
 
----
+## How to use
+
+To use the rover, first connect your 2S battery pack to the power leads and flip the master power switch to boot up the system. Next, open your phone's Wi-Fi settings and connect to the network named Rover-AP using the password password123. Once connected, open your mobile browser and navigate to 192.168.4.1 to load up the control dashboard. From there, you can use the touchscreen interface to drive around manually, tap the button to launch the automated erratic combat sequence, or hit the fire button to trigger the onboard MOSFET and shoot your weapon. Whenever you need to cut everything instantly, just press the red stop button on the screen to kill the motors and disengage the gun.
 
 ## Operating Instructions
 
