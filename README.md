@@ -39,7 +39,10 @@ Building standard remote-controlled cars gets boring quickly, and traditional ze
 
 I wanted to build an autonomous, aggressive "Roomba-style" combat rover that could sweep around corners smoothly using arc turns, handle high-current auxiliary loads like an airsoft/gel blaster gun via a MOSFET, and still give me full wireless web control from my phone. It’s been an awesome project for mastering ESP32 PWM channels, asynchronous Wi-Fi handling, and robust motor state machines.
 
----
+## Wiring and connections
+
+Bellow is a visual schematic diagram for esp32 Airsoft rover
+[!image]()
 
 ### Pinout Breakdown
 
