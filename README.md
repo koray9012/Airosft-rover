@@ -9,7 +9,7 @@ An automated and Wi-Fi-controlled robotic airsoft platform built on an ESP32. It
 
 ## Key Features
 
-* **Dual-Mode Operation (Autonomous & Manual):**
+* **High Range Operation Mode**
   * *Manual Web Control:* Hosts its own Wi-Fi Access Point with an interactive touch dashboard to drive the rover directly from your smartphone.
 * **Onboard MOSFET Weapon Trigger:**
   * Controlled via an onboard high-power MOSFET connected to an auxiliary output, letting you fire the gel blaster/airsoft gun remotely through the web interface or mid-sequence.
