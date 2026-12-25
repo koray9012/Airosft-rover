@@ -68,8 +68,7 @@ The code can be found in repo: Airsoft rover code
 | :--- | :--- | :--- | :--- |
 | Esp32 38 pins | 1 | 8.68 USD | https://www.ardboard.com/index.php?route=product/product&product_id=413 |
 | L298N Motor Driver | 1 | 4.60 USD | https://elimex.bg/product/71197-kit-k2010-drayver-za-postoyannotokovi-motori |
-| LoRa module | 1 | 11.17 USD  | 
-https://www.ardboard.com/lora-ra-02-433MHz?search=Lora|
+| LoRa module | 1 | 11.17 USD  | https://www.ardboard.com/lora-ra-02-433MHz?search=Lora|
 | Car Chasis | 1 | 20.93 USD | https://elimex.bg/product/84826-shasi-za-robot-4wd-s-4-motora-i-2-osnovi-kit-za-sglobqvane |
 | 18650 Battery | 2 | 5.77 USD x2 = 11.54 USD | https://elimex.bg/product/85664-akumulator-3.7v-3400mah-lc18650-lava |
 | Battery holder | 4 | 0.28 USD x4 = 1.12 USD | https://elimex.bg/product/77722-battery-holder-lc18650 |
