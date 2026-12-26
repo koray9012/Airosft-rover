@@ -1,6 +1,5 @@
-    ESP32 Airsoft Rover (Enemy Roomba)
-                  By koray
-
+<p align="center">ESP32 Airsoft Rover (Enemy Roomba)</p>
+<p align="center">By Koray</p> 
 ![image](https://raw.githubusercontent.com/koray9012/Airosft-rover/refs/heads/main/20260823_182623.jpg)
 
 An automated and Wi-Fi-controlled robotic airsoft platform built on an ESP32. It features an onboard erratic combat state machine, low-latency mobile web control, and a remote-triggered firing mechanism via an onboard MOSFET.
