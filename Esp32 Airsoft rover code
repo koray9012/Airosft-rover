@@ -7,7 +7,7 @@
 #include <Adafruit_SSD1306.h>
 
 // ==========================================
-// 📶 WI-FI ACCESS POINT CREDENTIALS
+// WI-FI ACCESS POINT CREDENTIALS
 // ==========================================
 const char* AP_SSID = "Rover-AP";
 const char* AP_PASS = "password123"; 
