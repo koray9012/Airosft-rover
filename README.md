@@ -80,6 +80,7 @@ The code can be found in repo: Airsoft rover code
 
 ## Very important: The motors came with the chasis because they are a kit and also the cables arent exacly 30 bc i cut them up and soldered them 
 
+## Video for rover (https://youtu.be/JxBgqENOSRI)
 ## Credits
 
 This project uses:
