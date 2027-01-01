@@ -1,577 +1,253 @@
 #include <WiFi.h>
-#include <esp_now.h>
 #include <WebServer.h>
-#include <Wire.h>
-#include <Adafruit_VL53L0X.h>
-#include <Adafruit_GFX.h>
-#include <Adafruit_SSD1306.h>
+#include <SPI.h>
+#include <LoRa.h>
 
-// ==========================================
-// WI-FI ACCESS POINT CREDENTIALS
-// ==========================================
+// --- Wi-Fi AP ---
 const char* AP_SSID = "Rover-AP";
-const char* AP_PASS = "password123"; 
-
-const char* ROBOT_NAME = "Airsoft-Rover";
-
+const char* AP_PASS = "password123";
 WebServer server(80);
 
-// --- ESP-NOW GLOVE / CONTROLLER DATA STRUCT ---
-typedef struct struct_message {
-  int speedLeft;     // -255 to 255
-  int speedRight;    // -255 to 255
-  bool lmb;          
-  bool rmb;
-  bool mmb;
-  bool isFrozen;     
-} struct_message;
+// --- L298N (4 motors wired as Left / Right pairs) ---
+#define PIN_IN1   16
+#define PIN_IN2   27
+#define PIN_IN3   26
+#define PIN_IN4   25
+#define PIN_ENA   13
+#define PIN_ENB   32
 
-struct_message gloveData;
+// --- IRL540N Blaster Gate ---
+#define MOSFET_PIN 4
 
-struct IdentityMessage {
-  char name[32];
-};
+// --- LoRa SPI (SX127x / RA-02) ---
+#define LORA_SCK   5
+#define LORA_MISO  35
+#define LORA_MOSI  23
+#define LORA_SS    15
+#define LORA_RST   14
+#define LORA_DIO0  33
+#define LORA_FREQ  433E6
 
-IdentityMessage robotIdentity;
+#define DRIVE_SPEED         200
+#define TURN_SPEED          190
+#define COMMAND_TIMEOUT_MS  600   // Auto-stop drive/fire if link stalls
+#define KEEP_ALIVE_MS       200   // Browser hold-to-move refresh rate
 
-unsigned long lastEspNowPacketTime = 0;
-String espNowManualCmd = "STOP";
-uint8_t controllerMac[6];
-bool controllerKnown = false;
+bool gunState          = false;
+bool loraOK            = false;
+bool driveActive       = false;
+unsigned long lastCmdMs = 0;
+int lastRssi           = 0;
+float lastSnr          = 0.0f;
+String lastSource      = "NONE";
+String lastCmdText     = "STOP";
 
-int gloveLeftSpeed = 0;
-int gloveRightSpeed = 0;
-bool gloveIsFrozen = false;
-
-// --- MOTOR DIRECTION CONFIG ---
-#define INVERT_LEFT_MOTOR   false   
-#define INVERT_RIGHT_MOTOR  false   
-
-// --- PIN DEFINITIONS (Airsoft Rover Layout) ---
-#define PIN_IN1      16
-#define PIN_IN2      27
-#define PIN_IN3      26
-#define PIN_IN4      25
-
-#define PIN_ENA      13
-#define PIN_ENB      21
-
-// AUX / MOSFET GUN TRIGGER
-#define MOSFET_PIN   4
-
-#define XSHUT_LEFT   17  
-#define XSHUT_RIGHT  18  
-
-#define BUTTON_PIN   4   // (Note: If sharing pin 4 with button, make sure it doesn't conflict with MOSFET if separate. Change if needed!)
-#define BUZZER_PIN   19
-
-#define SCREEN_WIDTH 128
-#define SCREEN_HEIGHT 64
-Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
-
-// --- THRESHOLDS & SPEEDS ---
-#define THRESHOLD_LEFT_MM  220 
-#define THRESHOLD_RIGHT_MM 160 
-
-#define AUTO_FWD_SPEED    170  
-#define AUTO_BACK_SPEED   180  
-#define AUTO_TURN_SPEED   240  
-
-#define MANUAL_FWD_SPEED  200  
-#define MANUAL_BACK_SPEED 200  
-#define MANUAL_TURN_SPEED 220  
-
-#define MAX_KMH           1.8 
-
-#define STOP_TIME         1500  
-#define BACKWARD_TIME     600   
-#define TURN_TIME         800   
-
-// --- OBJECTS & GLOBALS ---
-Adafruit_VL53L0X lox_left = Adafruit_VL53L0X();
-Adafruit_VL53L0X lox_right = Adafruit_VL53L0X();
-
-bool leftSensorOK = false;
-bool rightSensorOK = false;
-bool screenOK = false;
-
-int distLeft = 0;
-int distRight = 0;
-int currentPWM = 0; 
-
-int currentMode = 0; // 0: Auto, 1: Manual+Safety, 2: Suicide, 3: Diagnostics
-unsigned long lastBtnPress = 0;
-String currentManualCmd = "STOP"; 
-bool gunState = false;
-
-enum DangerState { IDLE, STOP1, BACKWARD, STOP2, TURN, STOP3 };
-DangerState dangerState = IDLE;
-unsigned long stateStartTime = 0;
-bool dangerLeftDetected = false;
-bool dangerRightDetected = false;
-
-// --- WEB DASHBOARD WITH GUN FIRE & DRIVE BUTTONS ---
 const char HTML_PAGE[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html>
 <head>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <title>Airsoft Rover Control</title>
-    <style>
-        body { font-family: sans-serif; text-align: center; background: #121212; color: white; margin: 0; padding: 20px; user-select: none; touch-action: none; }
-        h1 { margin-bottom: 10px; font-size: 24px; color: #ff9800; }
-        .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; max-width: 320px; margin: 0 auto; }
-        button { background: #1e88e5; color: white; border: none; padding: 25px 0; font-size: 28px; border-radius: 12px; touch-action: none; }
-        button:active { filter: brightness(0.7); transform: scale(0.95); }
-        .stop { background: #e53935; font-size: 18px; }
-        .gun { background: #d32f2f; grid-column: span 3; font-size: 22px; font-weight: bold; margin-top: 5px; }
-        .empty { visibility: hidden; }
-    </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Airsoft Rover</title>
+  <style>
+    body { font-family: sans-serif; text-align: center; background: #121212; color: #fff; margin: 0; padding: 20px; user-select: none; touch-action: none; }
+    h1 { color: #ff9800; font-size: 22px; margin-bottom: 12px; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; max-width: 320px; margin: 0 auto; }
+    button { background: #1e88e5; color: #fff; border: none; padding: 24px 0; font-size: 24px; border-radius: 12px; touch-action: none; }
+    button:active { filter: brightness(0.75); }
+    .stop { background: #e53935; font-size: 16px; }
+    .gun  { background: #d32f2f; grid-column: span 3; font-size: 20px; font-weight: bold; }
+    .empty { visibility: hidden; }
+    .meta { max-width: 320px; margin: 14px auto 0; font-family: monospace; font-size: 13px; color: #94a3b8; text-align: left; }
+  </style>
 </head>
 <body>
-    <h1>AIRSOFT ROVER</h1>
-    <div class="grid">
-        <div class="empty"></div>
-        <button onpointerdown="send('FORWARD')" onpointerup="send('STOP')" onpointercancel="send('STOP')" onpointerleave="send('STOP')">&#9650;</button>
-        <div class="empty"></div>
-
-        <button onpointerdown="send('LEFT')" onpointerup="send('STOP')" onpointercancel="send('STOP')" onpointerleave="send('STOP')">&#9664;</button>
-        <button class="stop" onclick="send('STOP')">STOP</button>
-        <button onpointerdown="send('RIGHT')" onpointerup="send('STOP')" onpointercancel="send('STOP')" onpointerleave="send('STOP')">&#9654;</button>
-
-        <div class="empty"></div>
-        <button onpointerdown="send('BACK')" onpointerup="send('STOP')" onpointercancel="send('STOP')" onpointerleave="send('STOP')">&#9660;</button>
-        <div class="empty"></div>
-
-        <button class="gun" onpointerdown="send('FIRE_ON')" onpointerup="send('FIRE_OFF')" onpointercancel="send('FIRE_OFF')" onpointerleave="send('FIRE_OFF')">FIRE GUN</button>
-    </div>
-    <script>
-        function send(cmd) {
-            var xhttp = new XMLHttpRequest();
-            xhttp.open("GET", "/cmd?dir=" + cmd, true);
-            xhttp.send();
-        }
-    </script>
+  <h1>AIRSOFT ROVER</h1>
+  <div class="grid">
+    <div class="empty"></div>
+    <button onpointerdown="holdStart('FORWARD')" onpointerup="holdEnd('STOP')" onpointercancel="holdEnd('STOP')">&#9650;</button>
+    <div class="empty"></div>
+    <button onpointerdown="holdStart('LEFT')" onpointerup="holdEnd('STOP')" onpointercancel="holdEnd('STOP')">&#9664;</button>
+    <button class="stop" onclick="sendOne('STOP')">STOP</button>
+    <button onpointerdown="holdStart('RIGHT')" onpointerup="holdEnd('STOP')" onpointercancel="holdEnd('STOP')">&#9654;</button>
+    <div class="empty"></div>
+    <button onpointerdown="holdStart('BACK')" onpointerup="holdEnd('STOP')" onpointercancel="holdEnd('STOP')">&#9660;</button>
+    <div class="empty"></div>
+    <button class="gun" onpointerdown="holdStart('FIRE_ON')" onpointerup="holdEnd('FIRE_OFF')" onpointercancel="holdEnd('FIRE_OFF')">FIRE</button>
+  </div>
+  <div class="meta" id="status">Link: waiting...</div>
+  <script>
+    let holdTimer = null;
+    function sendCmd(v) {
+      fetch('/cmd?dir=' + encodeURIComponent(v))
+        .then(r => r.text())
+        .then(t => { document.getElementById('status').textContent = t; })
+        .catch(() => {});
+    }
+    function holdStart(v) {
+      clearInterval(holdTimer);
+      sendCmd(v);
+      holdTimer = setInterval(() => sendCmd(v), 200);
+    }
+    function holdEnd(stopCmd) {
+      clearInterval(holdTimer);
+      holdTimer = null;
+      sendCmd(stopCmd);
+    }
+    function sendOne(v) {
+      clearInterval(holdTimer);
+      holdTimer = null;
+      sendCmd(v);
+    }
+    setInterval(() => {
+      fetch('/status').then(r => r.text()).then(t => {
+        document.getElementById('status').textContent = t;
+      }).catch(() => {});
+    }, 1000);
+  </script>
 </body>
 </html>
 )rawliteral";
 
-// --- ESP-NOW RECEIVE & GLOVE DISCOVERY ---
-void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingData, int len) {
-  if (len == sizeof(struct_message)) {
-    memcpy(&gloveData, incomingData, sizeof(gloveData));
-    
-    gloveLeftSpeed = gloveData.speedLeft;
-    gloveRightSpeed = gloveData.speedRight;
-    gloveIsFrozen = gloveData.isFrozen;
-    lastEspNowPacketTime = millis();
-
-    // Trigger MOSFET if glove LMB/RMB is pressed
-    if (gloveData.lmb || gloveData.rmb) {
-      digitalWrite(MOSFET_PIN, HIGH);
-      gunState = true;
-    } else {
-      digitalWrite(MOSFET_PIN, LOW);
-      gunState = false;
-    }
-
-    if (gloveIsFrozen) {
-      espNowManualCmd = "STOP";
-    } else if (gloveLeftSpeed > 50 && gloveRightSpeed > 50) {
-      espNowManualCmd = "FORWARD";
-    } else if (gloveLeftSpeed < -50 && gloveRightSpeed < -50) {
-      espNowManualCmd = "BACK";
-    } else if (gloveLeftSpeed < -20 && gloveRightSpeed > 20) {
-      espNowManualCmd = "LEFT";
-    } else if (gloveLeftSpeed > 20 && gloveRightSpeed < -20) {
-      espNowManualCmd = "RIGHT";
-    } else {
-      espNowManualCmd = "STOP";
-    }
-
-    if (!controllerKnown && recv_info->src_addr != NULL) {
-      memcpy(controllerMac, recv_info->src_addr, 6);
-      esp_now_peer_info_t peerInfo = {};
-      memcpy(peerInfo.peer_addr, controllerMac, 6);
-      peerInfo.channel = 0;
-      peerInfo.encrypt = false;
-      if (esp_now_add_peer(&peerInfo) == ESP_OK) {
-        controllerKnown = true;
-      }
-    }
-
-    if (controllerKnown) {
-      strncpy(robotIdentity.name, ROBOT_NAME, sizeof(robotIdentity.name));
-      esp_now_send(controllerMac, (uint8_t *)&robotIdentity, sizeof(robotIdentity));
-    }
-  }
-}
-
-// --- MOTOR FUNCTIONS ---
-void setupMotors() {
-  pinMode(PIN_IN1, OUTPUT);
-  pinMode(PIN_IN2, OUTPUT);
-  pinMode(PIN_IN3, OUTPUT);
-  pinMode(PIN_IN4, OUTPUT);
-  pinMode(MOSFET_PIN, OUTPUT);
-  digitalWrite(MOSFET_PIN, LOW);
-
-  ledcAttach(PIN_ENA, 5000, 8); 
-  ledcAttach(PIN_ENB, 5000, 8); 
-}
-
-void stopMotors() {
-  currentPWM = 0;
-  ledcWrite(PIN_ENA, 0);
-  ledcWrite(PIN_ENB, 0);
+void stopDriveMotors() {
   digitalWrite(PIN_IN1, LOW); digitalWrite(PIN_IN2, LOW);
   digitalWrite(PIN_IN3, LOW); digitalWrite(PIN_IN4, LOW);
-}
-
-void setLeftMotor(bool fwd, int spd) {
-  if (INVERT_LEFT_MOTOR) fwd = !fwd;
-  digitalWrite(PIN_IN1, fwd ? HIGH : LOW);
-  digitalWrite(PIN_IN2, fwd ? LOW : HIGH);
-  ledcWrite(PIN_ENA, spd);
-}
-
-void setRightMotor(bool fwd, int spd) {
-  if (INVERT_RIGHT_MOTOR) fwd = !fwd;
-  digitalWrite(PIN_IN3, fwd ? HIGH : LOW);
-  digitalWrite(PIN_IN4, fwd ? LOW : HIGH);
-  ledcWrite(PIN_ENB, spd);
-}
-
-void forward(int spd) {
-  currentPWM = spd;
-  setLeftMotor(true, spd);
-  setRightMotor(true, spd);
-}
-
-void backward(int spd) {
-  currentPWM = spd;
-  setLeftMotor(false, spd);
-  setRightMotor(false, spd);
-}
-
-void turnLeftArc(int spd) {
-  currentPWM = spd;
-  digitalWrite(PIN_IN1, LOW); digitalWrite(PIN_IN2, LOW); // Left side idle
   ledcWrite(PIN_ENA, 0);
-  setRightMotor(true, spd);                             // Right forward
-}
-
-void turnRightArc(int spd) {
-  currentPWM = spd;
-  setLeftMotor(true, spd);                              // Left forward
-  digitalWrite(PIN_IN3, LOW); digitalWrite(PIN_IN4, LOW); // Right side idle
   ledcWrite(PIN_ENB, 0);
+  driveActive = false;
 }
 
-// --- AUDIO HELPERS ---
-void setupBuzzer() {
-  ledcAttach(BUZZER_PIN, 2000, 8); 
+void cutBlaster() {
+  digitalWrite(MOSFET_PIN, LOW);
+  gunState = false;
 }
 
-void playBeep(int freq, int duration) {
-  ledcWriteTone(BUZZER_PIN, freq);
-  delay(duration);
-  ledcWriteTone(BUZZER_PIN, 0);
+void failsafeStopAll(const char* reason) {
+  stopDriveMotors();
+  cutBlaster();
+  lastCmdText = "FAILSAFE";
+  Serial.printf("[FAILSAFE] %s -> motors & blaster OFF\n", reason);
 }
 
-void muteBuzzer() {
-  ledcWriteTone(BUZZER_PIN, 0);
+String statusText() {
+  unsigned long age = (lastCmdMs == 0) ? 0 : (millis() - lastCmdMs);
+  return "CMD=" + lastCmdText +
+         " | SRC=" + lastSource +
+         " | GUN=" + String(gunState ? "ON" : "OFF") +
+         " | RSSI=" + String(lastRssi) +
+         " | SNR=" + String(lastSnr, 1) +
+         " | AGE=" + String(age) + "ms";
 }
 
-// --- UI DISPLAY FUNCTIONS ---
-void drawSpeedometerUI(String modeTitle) {
-  if (!screenOK) return;
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  display.setCursor(0, 0);
-  display.print(modeTitle);
-  
-  float currentKmh = (currentPWM / 255.0) * MAX_KMH;
-  
-  display.setTextSize(2);
-  display.setCursor(0, 14);
-  display.print(currentKmh, 1);
-  display.setTextSize(1);
-  display.print(" km/h");
-
-  display.setCursor(0, 32);
-  display.print("GUN: ");
-  display.print(gunState ? "FIRING!" : "STANDBY");
-
-  int barWidth = map(currentPWM, 0, 255, 0, 124);
-  display.drawRect(0, 48, 128, 12, SSD1306_WHITE);
-  display.fillRect(2, 50, barWidth, 8, SSD1306_WHITE);
-
-  display.display();
+void sendLoRaAck(const String& cmd) {
+  if (!loraOK) return;
+  LoRa.beginPacket();
+  LoRa.print("ACK:");
+  LoRa.print(cmd);
+  LoRa.print(":RSSI=");
+  LoRa.print(lastRssi);
+  LoRa.endPacket();
+  LoRa.receive();
 }
 
-void drawDiagnosticsUI() {
-  if (!screenOK) return;
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  
-  display.setCursor(0, 0);
-  display.println("--- DIAGNOSTICS ---");
+void applyCommand(const String& cmd, const char* source) {
+  lastCmdMs = millis();
+  lastSource = source;
+  lastCmdText = cmd;
 
-  display.setCursor(0, 14);
-  display.print("L Laser: "); 
-  if (leftSensorOK) { display.print(distLeft); display.println(" mm"); }
-  else { display.println("ERR"); }
-
-  display.setCursor(0, 26);
-  display.print("R Laser: "); 
-  if (rightSensorOK) { display.print(distRight); display.println(" mm"); }
-  else { display.println("ERR"); }
-
-  display.setCursor(0, 38);
-  display.print("WiFi AP: ");
-  display.println(WiFi.softAPgetStationNum() > 0 ? "CONNECTED" : "WAITING");
-
-  display.setCursor(0, 50);
-  display.print("ESP-NOW: ");
-  display.println((millis() - lastEspNowPacketTime < 1000) ? "LINK OK" : "NO LINK");
-
-  display.display();
-}
-
-int readLeftSingle() {
-  if (!leftSensorOK) return 0;
-  VL53L0X_RangingMeasurementData_t measure;
-  lox_left.rangingTest(&measure, false);
-  return (measure.RangeStatus != 4) ? measure.RangeMilliMeter : 0;
-}
-
-int readRightSingle() {
-  if (!rightSensorOK) return 0;
-  VL53L0X_RangingMeasurementData_t measure;
-  lox_right.rangingTest(&measure, false);
-  return (measure.RangeStatus != 4) ? measure.RangeMilliMeter : 0;
-}
-
-void runAutonomousSequence(bool dangerL, bool dangerR, unsigned long now);
-
-void handleRoot() {
-  server.send(200, "text/html", HTML_PAGE);
-}
-
-void handleCommand() {
-  if (server.hasArg("dir")) {
-    String cmd = server.arg("dir");
-    if (cmd == "FIRE_ON") {
-      digitalWrite(MOSFET_PIN, HIGH);
-      gunState = true;
-    } else if (cmd == "FIRE_OFF") {
-      digitalWrite(MOSFET_PIN, LOW);
-      gunState = false;
-    } else {
-      currentManualCmd = cmd;
-    }
+  if (cmd == "FORWARD") {
+    digitalWrite(PIN_IN1, HIGH); digitalWrite(PIN_IN2, LOW);
+    digitalWrite(PIN_IN3, HIGH); digitalWrite(PIN_IN4, LOW);
+    ledcWrite(PIN_ENA, DRIVE_SPEED); ledcWrite(PIN_ENB, DRIVE_SPEED);
+    driveActive = true;
+  } else if (cmd == "BACK") {
+    digitalWrite(PIN_IN1, LOW);  digitalWrite(PIN_IN2, HIGH);
+    digitalWrite(PIN_IN3, LOW);  digitalWrite(PIN_IN4, HIGH);
+    ledcWrite(PIN_ENA, DRIVE_SPEED); ledcWrite(PIN_ENB, DRIVE_SPEED);
+    driveActive = true;
+  } else if (cmd == "LEFT") {
+    digitalWrite(PIN_IN1, LOW);  digitalWrite(PIN_IN2, HIGH);
+    digitalWrite(PIN_IN3, HIGH); digitalWrite(PIN_IN4, LOW);
+    ledcWrite(PIN_ENA, TURN_SPEED);  ledcWrite(PIN_ENB, TURN_SPEED);
+    driveActive = true;
+  } else if (cmd == "RIGHT") {
+    digitalWrite(PIN_IN1, HIGH); digitalWrite(PIN_IN2, LOW);
+    digitalWrite(PIN_IN3, LOW);  digitalWrite(PIN_IN4, HIGH);
+    ledcWrite(PIN_ENA, TURN_SPEED);  ledcWrite(PIN_ENB, TURN_SPEED);
+    driveActive = true;
+  } else if (cmd == "STOP") {
+    stopDriveMotors();
+  } else if (cmd == "FIRE_ON") {
+    digitalWrite(MOSFET_PIN, HIGH);
+    gunState = true;
+  } else if (cmd == "FIRE_OFF") {
+    cutBlaster();
+  } else {
+    Serial.printf("[RX:%s] Unknown cmd: %s\n", source, cmd.c_str());
+    return;
   }
-  server.send(200, "text/plain", "OK");
+
+  Serial.printf("[RX:%s] %s (RSSI %d, SNR %.1f)\n", source, cmd.c_str(), lastRssi, lastSnr);
+}
+
+void handleRoot() { server.send(200, "text/html", HTML_PAGE); }
+
+void handleStatus() { server.send(200, "text/plain", statusText()); }
+
+void handleCmd() {
+  if (server.hasArg("dir")) {
+    applyCommand(server.arg("dir"), "WIFI");
+  }
+  server.send(200, "text/plain", statusText());
 }
 
 void setup() {
   Serial.begin(115200);
-  delay(500);
-  Serial.println("\n>>> AIRSOFT ROVER BOOTING <<<");
 
-  setupMotors();
-  stopMotors();
+  pinMode(PIN_IN1, OUTPUT); pinMode(PIN_IN2, OUTPUT);
+  pinMode(PIN_IN3, OUTPUT); pinMode(PIN_IN4, OUTPUT);
+  pinMode(MOSFET_PIN, OUTPUT);
+  cutBlaster();
 
-  pinMode(BUTTON_PIN, INPUT_PULLUP);
-  setupBuzzer();
+  ledcAttach(PIN_ENA, 5000, 8);
+  ledcAttach(PIN_ENB, 5000, 8);
+  stopDriveMotors();
 
-  Wire.begin(21, 22);
-  Wire.setTimeOut(50); 
+  SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_SS);
+  LoRa.setPins(LORA_SS, LORA_RST, LORA_DIO0);
+  loraOK = LoRa.begin(LORA_FREQ);
+  Serial.println(loraOK ? "[LORA] Init OK" : "[LORA] Init FAIL");
+  if (loraOK) LoRa.receive();
 
-  if (display.begin(SSD1306_SWITCHCAPVCC, 0x3C) || display.begin(SSD1306_SWITCHCAPVCC, 0x3D)) {
-    screenOK = true;
-    display.clearDisplay();
-    display.setTextSize(1);
-    display.setTextColor(SSD1306_WHITE);
-    display.setCursor(0, 10);
-    display.println("INIT SENSORS...");
-    display.display();
-  }
-
-  pinMode(XSHUT_LEFT, OUTPUT);
-  pinMode(XSHUT_RIGHT, OUTPUT);
-  digitalWrite(XSHUT_LEFT, LOW);
-  digitalWrite(XSHUT_RIGHT, LOW);
-  delay(20);
-
-  digitalWrite(XSHUT_LEFT, HIGH);
-  delay(20);
-  if (lox_left.begin(0x30)) leftSensorOK = true;
-
-  digitalWrite(XSHUT_RIGHT, HIGH);
-  delay(20);
-  if (lox_right.begin(0x31)) rightSensorOK = true;
-
-  playBeep(1000, 100);
-  
-  WiFi.mode(WIFI_AP_STA);
+  WiFi.mode(WIFI_AP);
   WiFi.softAP(AP_SSID, AP_PASS);
-
-  if (esp_now_init() == ESP_OK) {
-    esp_now_register_recv_cb(OnDataRecv);
-    Serial.println("ESP-NOW Ready!");
-  }
+  Serial.printf("[AP] SSID=%s IP=%s\n", AP_SSID, WiFi.softAPIP().toString().c_str());
 
   server.on("/", handleRoot);
-  server.on("/cmd", handleCommand);
+  server.on("/cmd", handleCmd);
+  server.on("/status", handleStatus);
   server.begin();
-
-  Serial.println(">>> SETUP COMPLETE <<<");
 }
 
 void loop() {
-  unsigned long now = millis();
-
-  if (digitalRead(BUTTON_PIN) == LOW && (now - lastBtnPress > 250)) {
-    lastBtnPress = now;
-    currentMode = (currentMode + 1) % 4;
-    
-    stopMotors();
-    currentManualCmd = "STOP";
-    dangerState = IDLE;
-    muteBuzzer();
-    playBeep(700, 50);
-  }
-
   server.handleClient();
 
-  if (dangerState == IDLE) {
-    distLeft = readLeftSingle();
-    distRight = readRightSingle();
+  if (loraOK) {
+    int packetSize = LoRa.parsePacket();
+    if (packetSize) {
+      String msg;
+      msg.reserve(packetSize);
+      while (LoRa.available()) msg += (char)LoRa.read();
+      msg.trim();
+
+      lastRssi = LoRa.packetRssi();
+      lastSnr  = LoRa.packetSnr();
+      applyCommand(msg, "LORA");
+      sendLoRaAck(msg);
+    }
   }
 
-  bool dangerL = leftSensorOK && (distLeft > THRESHOLD_LEFT_MM);
-  bool dangerR = rightSensorOK && (distRight > THRESHOLD_RIGHT_MM);
-
-  String activeCmd = "STOP";
-  if (currentManualCmd != "STOP") {
-    activeCmd = currentManualCmd;
-  } else if (now - lastEspNowPacketTime < 500) {
-    activeCmd = espNowManualCmd;
-  }
-
-  switch (currentMode) {
-    case 0: // Autonomous
-      runAutonomousSequence(dangerL, dangerR, now);
-      drawSpeedometerUI("MODE: AUTONOMOUS");
-      break;
-
-    case 1: // Manual + Safety
-      if (dangerState != IDLE || dangerL || dangerR) {
-        runAutonomousSequence(dangerL, dangerR, now);
-      } else {
-        if (activeCmd == "FORWARD") forward(MANUAL_FWD_SPEED);
-        else if (activeCmd == "BACK") backward(MANUAL_BACK_SPEED);
-        else if (activeCmd == "LEFT") turnLeftArc(MANUAL_TURN_SPEED);
-        else if (activeCmd == "RIGHT") turnRightArc(MANUAL_TURN_SPEED);
-        else stopMotors();
-      }
-      drawSpeedometerUI("MODE: MANUAL+SAFE");
-      break;
-
-    case 2: // Suicide (Unrestricted + Gun Control)
-      dangerState = IDLE;
-      muteBuzzer();
-      if (activeCmd == "FORWARD") forward(MANUAL_FWD_SPEED);
-      else if (activeCmd == "BACK") backward(MANUAL_BACK_SPEED);
-      else if (activeCmd == "LEFT") turnLeftArc(MANUAL_TURN_SPEED);
-      else if (activeCmd == "RIGHT") turnRightArc(MANUAL_TURN_SPEED);
-      else stopMotors();
-      
-      drawSpeedometerUI("MODE: SUICIDE");
-      break;
-
-    case 3: // Diagnostics
-      stopMotors();
-      muteBuzzer();
-      drawDiagnosticsUI();
-      break;
-  }
-
-  delay(10);
-}
-
-void runAutonomousSequence(bool dangerL, bool dangerR, unsigned long now) {
-  switch (dangerState) {
-    case IDLE:
-      if (dangerL || dangerR) {
-        dangerLeftDetected = dangerL;
-        dangerRightDetected = dangerR;
-        stopMotors();
-        playBeep(2000, 100);
-        dangerState = STOP1;
-        stateStartTime = now;
-      } else if (currentMode == 0) {
-        forward(AUTO_FWD_SPEED); 
-      }
-      break;
-
-    case STOP1:
-      stopMotors();
-      if (now - stateStartTime >= STOP_TIME) {
-        backward(AUTO_BACK_SPEED); 
-        dangerState = BACKWARD;
-        stateStartTime = now;
-      }
-      break;
-
-    case BACKWARD:
-      if (now - stateStartTime >= BACKWARD_TIME) {
-        stopMotors();
-        dangerState = STOP2;
-        stateStartTime = now;
-      }
-      break;
-
-    case STOP2:
-      stopMotors();
-      if (now - stateStartTime >= STOP_TIME) {
-        dangerState = TURN;
-        stateStartTime = now;
-      }
-      break;
-
-    case TURN:
-      unsigned long activeTurnDuration;
-      if (dangerLeftDetected && dangerRightDetected) {
-        turnRightArc(AUTO_TURN_SPEED); 
-        activeTurnDuration = TURN_TIME * 2; 
-      } else if (dangerRightDetected) {
-        turnRightArc(AUTO_TURN_SPEED);  
-        activeTurnDuration = TURN_TIME; 
-      } else {
-        turnLeftArc(AUTO_TURN_SPEED); 
-        activeTurnDuration = TURN_TIME; 
-      }
-
-      if (now - stateStartTime >= activeTurnDuration) {
-        stopMotors();
-        dangerState = STOP3;
-        stateStartTime = now;
-      }
-      break;
-
-    case STOP3:
-      stopMotors();
-      if (now - stateStartTime >= STOP_TIME) {
-        muteBuzzer();
-        dangerLeftDetected = false;
-        dangerRightDetected = false;
-        dangerState = IDLE;
-      }
-      break;
+  // Watchdog: cut motors and blaster if commands stop arriving while active
+  if ((driveActive || gunState) && lastCmdMs > 0 && (millis() - lastCmdMs > COMMAND_TIMEOUT_MS)) {
+    failsafeStopAll("command timeout");
   }
 }
