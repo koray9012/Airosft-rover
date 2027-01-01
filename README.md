@@ -42,7 +42,8 @@ I wanted to build an autonomous, aggressive "Roomba-style" combat rover that cou
 ## Wiring and connections
 
 Bellow is a visual schematic diagram for esp32 Airsoft rover
-[!image](https://github.com/koray9012/Airosft-rover/blob/main/%D0%95%D0%BA%D1%80%D0%B0%D0%BD%D0%BD%D0%B0%20%D1%81%D0%BD%D0%B8%D0%BC%D0%BA%D0%B0%202027-01-01%20041643.png?raw=true)
+
+![image](https://github.com/koray9012/Airosft-rover/blob/main/%D0%95%D0%BA%D1%80%D0%B0%D0%BD%D0%BD%D0%B0%20%D1%81%D0%BD%D0%B8%D0%BC%D0%BA%D0%B0%202027-01-01%20041643.png?raw=true)
 
 ### Pinout Breakdown
 
